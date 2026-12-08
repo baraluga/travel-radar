@@ -1,0 +1,57 @@
+name: Travel Radar
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      refresh:
+        description: Fetch fresh fares (uses HasData credits)
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17 0,12 * * *'
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: travel-radar
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate code and seed data
+        run: |
+          node --check site/app.js
+          node --check site/deals.js
+          node --check scripts/fetch.mjs
+          node -e "global.window={};require('./site/deals.js');if(!Array.isArray(window.RADAR_DATA?.deals)||!window.RADAR_DATA.deals.length)process.exit(1)"
+      - name: Refresh fares
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh)
+        env:
+          HASDATA_API_KEY: ${{ secrets.HASDATA_API_KEY }}
+        run: node scripts/fetch.mjs
+      - name: Save snapshot
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh)
+        run: |
+          node --check site/deals.js
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add site/deals.js
+          git diff --cached --quiet || (git commit -m 'Refresh flight deals' && git push origin HEAD:main)
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
+        id: deployment
